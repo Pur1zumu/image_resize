@@ -1,5 +1,6 @@
 export type SourceKind = "file" | "zip" | "rar";
 export type OutputFormat = "png" | "jpg";
+export type ResizeMode = "cover" | "contain" | "stretch";
 export type CompressionPresetId = "small" | "large";
 
 export type QueueStatus =
@@ -8,17 +9,17 @@ export type QueueStatus =
   | "done"
   | "aggressive"
   | "over-budget"
+  | "stale"
   | "failed";
 
 export type CompressionOutcome = "done" | "aggressive" | "over-budget";
 
 export type CompressionOptions = {
-  presetId: CompressionPresetId;
   width: number;
   height: number;
   maxBytes: number;
   outputFormat: OutputFormat;
-  forceResize: boolean;
+  resizeMode: ResizeMode;
   stripMetadata: boolean;
   colorSteps: number[];
   qualitySteps: number[];
@@ -38,7 +39,7 @@ export type UploadCandidate = {
   sourceName: string;
   sourcePath: string;
   sourceKind: SourceKind;
-  inputBytes: ArrayBuffer;
+  inputBlob: Blob;
   inputSize: number;
   inputMime: string;
   inputUrl: string;
@@ -46,7 +47,6 @@ export type UploadCandidate = {
 
 export type QueueItem = UploadCandidate & {
   status: QueueStatus;
-  progressLabel: string;
   error?: string;
   outputBytes?: ArrayBuffer;
   outputName?: string;
@@ -61,6 +61,7 @@ export type QueueItem = UploadCandidate & {
   outputWidth?: number;
   outputHeight?: number;
   durationMs?: number;
+  appliedOptions?: CompressionOptions;
 };
 
 export type WorkerCompressRequest = {
@@ -117,12 +118,11 @@ export const COMPRESSION_PRESETS: CompressionPreset[] = [
 ];
 
 export const DEFAULT_OPTIONS: CompressionOptions = {
-  presetId: "small",
   width: 162,
   height: 162,
   maxBytes: 16 * 1024,
   outputFormat: "png",
-  forceResize: true,
+  resizeMode: "cover",
   stripMetadata: true,
   colorSteps: [128, 64, 32, 16, 8, 4, 2],
   qualitySteps: [92, 84, 76, 68, 60, 52, 44, 36, 28, 20]

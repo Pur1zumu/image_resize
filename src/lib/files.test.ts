@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import type { QueueItem } from "../types";
+import { UPLOAD_LIMITS } from "./limits";
 import { getOutputArchiveEntries, zipFileNameForItems } from "./downloads";
 import { baseNameWithoutExtension, expandUploadFiles, isRarName, isSupportedImageName, isZipName, outputNameFor } from "./files";
 
@@ -34,6 +35,27 @@ describe("file helpers", () => {
     expect(expanded.candidates[0].name).toBe("home.png");
     expect(expanded.candidates[0].sourceName).toBe("assets.zip");
     expect(expanded.skipped).toBe(1);
+    expect(expanded.issues).toEqual([]);
+  });
+
+  it("keeps valid files when a later archive is corrupt", async () => {
+    const image = new File([new Uint8Array([137, 80, 78, 71])], "valid.png", { type: "image/png" });
+    const brokenZip = new File(["not a zip"], "broken.zip", { type: "application/zip" });
+
+    const expanded = await expandUploadFiles([image, brokenZip]);
+
+    expect(expanded.candidates.map((candidate) => candidate.name)).toEqual(["valid.png"]);
+    expect(expanded.issues[0]).toContain("broken.zip");
+  });
+
+  it("rejects oversized images before reading their bytes", async () => {
+    const image = new File(["small"], "oversized.png", { type: "image/png" });
+    Object.defineProperty(image, "size", { value: UPLOAD_LIMITS.inputFileBytes + 1 });
+
+    const expanded = await expandUploadFiles([image]);
+
+    expect(expanded.candidates).toHaveLength(0);
+    expect(expanded.issues[0]).toContain("100MB");
   });
 
   it("keeps archive folders when creating a zip download from one uploaded archive", () => {
@@ -107,12 +129,11 @@ function queueItem(overrides: Partial<QueueItem>): QueueItem {
     sourceName: "image.png",
     sourcePath: "image.png",
     sourceKind: "file",
-    inputBytes: new ArrayBuffer(1),
+    inputBlob: new Blob([new Uint8Array([0])], { type: "image/png" }),
     inputSize: 1,
     inputMime: "image/png",
     inputUrl: "",
     status: "done",
-    progressLabel: "可下载",
     outputBytes: new ArrayBuffer(1),
     outputName: "image_compressed.png",
     outputSize: 1,

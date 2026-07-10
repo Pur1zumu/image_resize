@@ -4,22 +4,36 @@ import type {
   WorkerCompressResponse,
   WorkerCompressResult
 } from "../types";
+import { createId } from "./ids";
+import { COMPRESSION_TIMEOUT_MS } from "./limits";
 
 type PendingJob = {
   resolve: (result: WorkerCompressResult) => void;
   reject: (error: Error) => void;
+  timeoutId: ReturnType<typeof setTimeout>;
 };
 
-class CompressorClient {
+export class CompressionCancelledError extends Error {
+  constructor(message = "压缩已取消。") {
+    super(message);
+    this.name = "CompressionCancelledError";
+  }
+}
+
+export class CompressorClient {
   private pending = new Map<string, PendingJob>();
   private worker?: Worker;
 
   compress(fileName: string, buffer: ArrayBuffer, options: CompressionOptions): Promise<WorkerCompressResult> {
     const worker = this.getWorker();
-    const jobId = crypto.randomUUID();
+    const jobId = createId("compress");
 
     return new Promise((resolve, reject) => {
-      this.pending.set(jobId, { resolve, reject });
+      const timeoutId = setTimeout(() => {
+        this.resetWorker(new Error("压缩超时，处理引擎已重置。"));
+      }, COMPRESSION_TIMEOUT_MS);
+
+      this.pending.set(jobId, { resolve, reject, timeoutId });
 
       const message: WorkerCompressRequest = {
         type: "compress",
@@ -29,8 +43,18 @@ class CompressorClient {
         options
       };
 
-      worker.postMessage(message, [buffer]);
+      try {
+        worker.postMessage(message, [buffer]);
+      } catch (error) {
+        clearTimeout(timeoutId);
+        this.pending.delete(jobId);
+        reject(error instanceof Error ? error : new Error("无法启动压缩任务。"));
+      }
     });
+  }
+
+  cancelAll(): void {
+    this.resetWorker(new CompressionCancelledError());
   }
 
   private getWorker(): Worker {
@@ -50,6 +74,7 @@ class CompressorClient {
       }
 
       this.pending.delete(event.data.jobId);
+      clearTimeout(job.timeoutId);
 
       if (event.data.type === "complete") {
         job.resolve(event.data.result);
@@ -60,16 +85,28 @@ class CompressorClient {
     });
 
     this.worker.addEventListener("error", (event) => {
-      const error = new Error(event.message || "Compression worker failed.");
-      for (const job of this.pending.values()) {
-        job.reject(error);
-      }
-      this.pending.clear();
+      event.preventDefault();
+      this.resetWorker(new Error(event.message || "压缩引擎运行失败。"));
+    });
+
+    this.worker.addEventListener("messageerror", () => {
+      this.resetWorker(new Error("压缩引擎返回了无法读取的数据。"));
     });
 
     return this.worker;
   }
+
+  private resetWorker(error: Error): void {
+    this.worker?.terminate();
+    this.worker = undefined;
+
+    for (const job of this.pending.values()) {
+      clearTimeout(job.timeoutId);
+      job.reject(error);
+    }
+
+    this.pending.clear();
+  }
 }
 
 export const compressorClient = new CompressorClient();
-

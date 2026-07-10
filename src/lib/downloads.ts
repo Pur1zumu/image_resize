@@ -1,4 +1,3 @@
-import JSZip from "jszip";
 import type { QueueItem } from "../types";
 import { baseNameWithoutExtension } from "./names";
 
@@ -12,8 +11,11 @@ export function downloadBlob(blob: Blob, fileName: string): void {
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = fileName;
+  anchor.hidden = true;
+  document.body.append(anchor);
   anchor.click();
-  URL.revokeObjectURL(url);
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 export function downloadImage(item: QueueItem): void {
@@ -25,13 +27,14 @@ export function downloadImage(item: QueueItem): void {
 }
 
 export async function downloadZip(items: QueueItem[]): Promise<void> {
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
 
   for (const entry of getOutputArchiveEntries(items)) {
-    zip.file(entry.path, entry.item.outputBytes!);
+    zip.file(entry.path, entry.item.outputBytes!, { compression: "STORE" });
   }
 
-  const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
+  const blob = await zip.generateAsync({ type: "blob", compression: "STORE" });
   downloadBlob(blob, zipFileNameForItems(items));
 }
 

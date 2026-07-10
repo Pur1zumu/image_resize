@@ -1,6 +1,7 @@
 import {
   AlphaAction,
   DitherMethod,
+  Gravity,
   ImageMagick,
   MagickColors,
   MagickFormat,
@@ -18,6 +19,7 @@ import type {
   WorkerCompressResult
 } from "../types";
 import { outputNameFor } from "../lib/names";
+import { UPLOAD_LIMITS } from "../lib/limits";
 
 let magickReady: Promise<void> | undefined;
 
@@ -54,7 +56,10 @@ workerSelf.addEventListener("message", async (event: MessageEvent<WorkerCompress
 });
 
 function ensureMagick(): Promise<void> {
-  magickReady ??= initializeImageMagick(new URL(magickWasmUrl, workerSelf.location.href));
+  magickReady ??= initializeImageMagick(new URL(magickWasmUrl, workerSelf.location.href)).catch((error) => {
+    magickReady = undefined;
+    throw error;
+  });
   return magickReady;
 }
 
@@ -65,7 +70,11 @@ function compressImage(fileName: string, buffer: ArrayBuffer, options: Compressi
   return ImageMagick.read(input, (image) => {
     const originalWidth = image.width;
     const originalHeight = image.height;
-    const best = options.outputFormat === "jpg" ? encodeJpg(image, options) : encodePng(image, options);
+    validateCompressionRequest(originalWidth, originalHeight, options);
+    const best = image.clone((prepared) => {
+      prepareImage(prepared, options);
+      return options.outputFormat === "jpg" ? encodeJpg(prepared, options) : encodePng(prepared, options);
+    });
 
     if (!best) {
       throw new Error("没有生成可用输出。");
@@ -101,8 +110,6 @@ function encodePng(image: IMagickImage, options: CompressionOptions): EncodedAtt
 
   for (const colors of options.colorSteps) {
     const attempt = image.clone((clone) => {
-      prepareImage(clone, options);
-
       clone.depth = 8;
       clone.settings.depth = 8;
       clone.settings.setDefine(MagickFormat.Png, "compression-filter", 5);
@@ -143,8 +150,6 @@ function encodeJpg(image: IMagickImage, options: CompressionOptions): EncodedAtt
 
   for (const quality of options.qualitySteps) {
     const attempt = image.clone((clone) => {
-      prepareImage(clone, options);
-
       clone.backgroundColor = MagickColors.White;
       clone.alpha(AlphaAction.Remove);
       clone.quality = quality;
@@ -177,12 +182,56 @@ function prepareImage(image: IMagickImage, options: CompressionOptions): void {
   image.autoOrient();
 
   const geometry = new MagickGeometry(options.width, options.height);
-  geometry.ignoreAspectRatio = options.forceResize;
-  image.resize(geometry);
+
+  if (options.resizeMode === "stretch") {
+    geometry.ignoreAspectRatio = true;
+    image.resize(geometry);
+  } else if (options.resizeMode === "cover") {
+    geometry.fillArea = true;
+    image.resize(geometry);
+    image.crop(options.width, options.height, Gravity.Center);
+    image.resetPage();
+  } else {
+    image.resize(geometry);
+    const background = options.outputFormat === "jpg" ? MagickColors.White : MagickColors.Transparent;
+    image.extent(geometry, Gravity.Center, background);
+  }
 
   if (options.stripMetadata) {
     image.strip();
   }
+}
+
+function validateCompressionRequest(
+  originalWidth: number,
+  originalHeight: number,
+  options: CompressionOptions
+): void {
+  const { targetDimension, targetPixels, imagePixels } = UPLOAD_LIMITS;
+
+  if (originalWidth <= 0 || originalHeight <= 0 || originalWidth * originalHeight > imagePixels) {
+    throw new Error(`图片像素超过 ${formatPixels(imagePixels)} 的处理上限。`);
+  }
+
+  if (
+    !Number.isInteger(options.width) ||
+    !Number.isInteger(options.height) ||
+    options.width < 1 ||
+    options.height < 1 ||
+    options.width > targetDimension ||
+    options.height > targetDimension ||
+    options.width * options.height > targetPixels
+  ) {
+    throw new Error(`目标尺寸超过 ${targetDimension}px 或 ${formatPixels(targetPixels)} 的处理上限。`);
+  }
+
+  if (!Number.isFinite(options.maxBytes) || options.maxBytes < 1) {
+    throw new Error("字节上限必须大于 0。");
+  }
+}
+
+function formatPixels(value: number): string {
+  return `${Math.round(value / 1_000_000)}MP`;
 }
 
 type EncodedAttempt = {
